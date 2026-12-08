@@ -11,6 +11,27 @@ from clavis.cli import (
     format_result,
     parse_options,
 )
+from clavis.cli_utils import parse_integer
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("0xFFFFFFFF", 4294967295),
+    ("0X80000000", 2147483648),
+    ("0b00001111", 15),
+    ("0B1000", 8),
+    ("15", 15),
+    ("0015", 15),
+    ("0xFFFF_FFFF", 4294967295),
+])
+def test_mask_integer_formats(raw, expected):
+    assert parse_integer(raw) == expected
+    assert parse_options([f"self_trigger_mask={raw}"]) == {"self_trigger_mask": expected}
+
+
+@pytest.mark.parametrize("raw", ["0x", "0xZZ", "0b102", "0b"])
+def test_invalid_prefixed_integer(raw):
+    with pytest.raises(ValueError):
+        parse_options([f"self_trigger_mask={raw}"])
 
 
 class FakeClient:
@@ -379,13 +400,15 @@ def test_tui_enter_on_board_opens_detail_screen(monkeypatch: pytest.MonkeyPatch)
             await pilot.pause()
 
             assert isinstance(pilot.app.screen, BoardDetailScreen)
-            info = pilot.app.screen.query_one("#detail-status", Static)
-            rendered_info = str(info.render())
-            assert "TestBoard" in rendered_info
-            assert "Connected  yes" in rendered_info
-            assert "Cal State  done" in rendered_info
-            assert "Failed     ['1:5', '1:8']" in rendered_info
-            assert "RX Locked  0xd" in rendered_info
+            board = pilot.app.screen.query_one("#status-board", Static)
+            state = pilot.app.screen.query_one("#status-state", Static)
+            calibration = pilot.app.screen.query_one("#status-calibration", Static)
+            assert "TestBoard" in str(board.render())
+            assert "Connected  yes" in str(state.render())
+            rendered_calibration = str(calibration.render())
+            assert "Cal State  done" in rendered_calibration
+            assert "Failed     ['1:5', '1:8']" in rendered_calibration
+            assert "RX Locked  0xd" in rendered_calibration
             table = pilot.app.screen.query_one("#parameters-table", DataTable)
             assert table.row_count == 3
 
@@ -504,6 +527,25 @@ def test_cli_config_load_rejects_bad_file(monkeypatch: pytest.MonkeyPatch) -> No
     assert result.exit_code != 0
 
 
+def test_cli_config_load_expands_base(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = FakeClient()
+    monkeypatch.setattr("clavis.cli.client", lambda: fake)
+    path = tmp_path / "run.conf"
+    path.write_text('{"boards": [{"$extends": "base.json", "config": {"board_id": "dev-001"}}]}')
+
+    result = runner.invoke(app, ["config", "load", str(path)])
+    assert result.exit_code != 0
+    assert "base.json" in result.output
+    assert fake.calls == []
+
+    (tmp_path / "base.json").write_text('{"config": {"board_type": "fake", "name": "Fake Board"}}')
+    result = runner.invoke(app, ["config", "load", str(path)])
+    assert result.exit_code == 0
+    assert fake.calls == [("apply_config", ({"boards": [
+        {"config": {"board_id": "dev-001", "board_type": "fake", "name": "Fake Board"}},
+    ]},))]
+
+
 def test_tui_detail_edits_global_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeClient()
     monkeypatch.setattr("clavis.tui.app.ClavisClient", lambda **_: fake)
@@ -522,3 +564,14 @@ def test_tui_detail_edits_global_parameter(monkeypatch: pytest.MonkeyPatch) -> N
         assert ("set_global", ("dev-001", {"mode": "calibration"})) in fake.calls
 
     asyncio.run(run())
+@pytest.mark.parametrize("raw,expected", [
+    ("0xFFFFFFFF", 4294967295), ("0b00001111", 15), ("15", 15),
+])
+def test_cli_group_mask_passes_integer_to_api(monkeypatch, raw, expected):
+    fake = FakeClient()
+    monkeypatch.setattr("clavis.cli.client", lambda: fake)
+    result = CliRunner().invoke(
+        app, ["boards", "set-group", "dev-001", "2", f"self_trigger_mask={raw}"],
+    )
+    assert result.exit_code == 0, result.output
+    assert fake.calls == [("set_group", ("dev-001", "2", {"self_trigger_mask": expected}))]

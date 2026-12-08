@@ -4,14 +4,20 @@ from typing import Any, Callable
 PromptFunc = Callable[[str], str]
 
 
+def parse_integer(raw: str) -> int:
+    """Parse decimal (including leading zeros), or explicit hex/binary input."""
+    prefix = raw.strip().lstrip("+-").lower()
+    return int(raw, 0 if prefix.startswith(("0x", "0b")) else 10)
+
+
 def parse_options(values: list[str]) -> dict[str, object]:
     options: dict[str, object] = {}
     for value in values:
         if "=" not in value:
             raise ValueError("Options must be KEY=VALUE")
         key, raw = value.split("=", 1)
-        if raw.isdigit():
-            options[key] = int(raw)
+        if raw.isdigit() or raw.strip().lstrip("+-").lower().startswith(("0x", "0b")):
+            options[key] = parse_integer(raw)
         elif raw.lower() in {"true", "false"}:
             options[key] = raw.lower() == "true"
         else:
@@ -22,7 +28,7 @@ def parse_options(values: list[str]) -> dict[str, object]:
 def parse_schema_value(raw: str, schema: dict[str, Any]) -> object:
     value_type = schema.get("type")
     if value_type == "integer":
-        return int(raw)
+        return parse_integer(raw)
     if value_type == "number":
         return float(raw)
     if value_type == "boolean":

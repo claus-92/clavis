@@ -1,9 +1,39 @@
+from dataclasses import replace
+
 from fastapi.testclient import TestClient
 import pytest
 
 from clavis.api.app import create_app
 from tests.fake_plugin import FakeBoard
 from tests.fake_plugin import plugin as fake_plugin
+from clavis.schemas import ParameterDefinition
+
+
+def test_u32_group_mask_api_validation_and_config_round_trip(monkeypatch) -> None:
+    def load_parameters():
+        parameters = fake_plugin().load_parameters()
+        parameters.groupParameters.append(ParameterDefinition(
+            name="mask", type="integer", defaultValue=4294967295,
+            options=[], minimum=0, maximum=4294967295, description="Generic bit mask",
+        ))
+        return parameters
+
+    plugin = replace(fake_plugin(), load_parameters=load_parameters)
+    monkeypatch.setattr("clavis.core.service.load_entry_point_plugins", lambda: [plugin])
+    client = TestClient(create_app())
+    client.post("/api/boards", json={"board_id": "mask-board", "board_type": "fake", "name": "Mask"})
+    client.post("/api/boards/mask-board/connect")
+    response = client.post("/api/boards/mask-board/groups/2", json={"mask": 4294967295})
+    assert response.status_code == 200
+    assert response.json()["group_options"]["2"]["mask"] == 4294967295
+    for invalid in [-1, 4294967296, True, "0xFFFFFFFF"]:
+        response = client.post("/api/boards/mask-board/groups/2", json={"mask": invalid})
+        assert response.status_code == 422
+    exported = client.get("/api/config").json()
+    assert exported["boards"][0]["parameters"]["groups"]["2"] == {"mask": 4294967295}
+    response = client.post("/api/config", json=exported)
+    assert response.status_code == 200
+    assert response.json()["boards"][0]["parameters"]["groups"]["2"] == {"mask": 4294967295}
 
 
 def create_test_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:

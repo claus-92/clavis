@@ -13,6 +13,7 @@ from clavis.cli_utils import (
     parse_options,
     parse_schema_value,
 )
+from clavis.config_loader import ConfigLoadError, load_config
 
 app = typer.Typer(
     help="Control clavisd through its REST API. Use --help on any command for details.",
@@ -371,12 +372,10 @@ def config_dump(
 def config_load(
     input: Path = typer.Argument(..., help="JSON file with the system configuration to apply."),
 ) -> None:
-    """Load and apply a full system configuration from a JSON file."""
-    import json
-
+    """Load and apply a JSON system configuration, expanding board $extends entries."""
     try:
-        data = json.loads(input.read_text())
-    except (FileNotFoundError, json.JSONDecodeError) as exc:
+        data = load_config(input)
+    except ConfigLoadError as exc:
         raise typer.BadParameter(f"Failed to read config file: {exc}") from exc
     try:
         result = client().apply_config(data)

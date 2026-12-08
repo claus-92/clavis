@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Center, Vertical
+from textual.containers import Center, Grid, Vertical, VerticalScroll
+from textual.events import Resize
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Input, Label, Static
 
-from clavis.cli_utils import get_create_next_prompt
+from clavis.cli_utils import get_create_next_prompt, parse_integer
 from clavis.client import ClavisClient
 
 
@@ -71,7 +73,12 @@ class BoardDetailScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Static(id="detail-title", classes="detail-title")
-        yield Static(id="detail-status", classes="detail-status")
+        with VerticalScroll(id="detail-status", classes="detail-status"):
+            with Grid(id="detail-status-grid"):
+                yield Static(id="status-board")
+                yield Static(id="status-state")
+                yield Static(id="status-run")
+                yield Static(id="status-calibration")
         yield Static(legend_text(self._legend_bindings()), classes="detail-legend")
         yield Static("Parameters: select a row and press Enter to edit", classes="detail-help")
         yield DataTable(id="parameters-table", zebra_stripes=True, cursor_type="row")
@@ -82,6 +89,15 @@ class BoardDetailScreen(Screen[None]):
         table.add_columns("scope", "parameter", "current", "default", "options", "description")
         table.focus()
         self.refresh_detail()
+
+    def on_resize(self, event: Resize) -> None:
+        self._layout_status(event.size.width)
+
+    def _layout_status(self, width: int) -> None:
+        grid = self.query_one("#detail-status-grid", Grid)
+        columns = 4 if width >= 80 else 2 if width >= 44 else 1
+        grid.styles.grid_size_columns = min(columns, sum(child.display for child in grid.children))
+        self.set_class(width < 80, "status-compact")
 
     def action_back(self) -> None:
         self.dismiss(None)
@@ -133,7 +149,7 @@ class BoardDetailScreen(Screen[None]):
 
     def _render_detail(self, message: str = "") -> None:
         self.query_one("#detail-title", Static).update(f"Board Detail: {self.board_id}")
-        self.query_one("#detail-status", Static).update(self._render_status())
+        self._render_status()
         self.query_one("#detail-message", Static).update(message)
 
         self._parameter_rows = self._build_parameter_rows()
@@ -143,8 +159,8 @@ class BoardDetailScreen(Screen[None]):
             table.add_row(
                 row["scope"],
                 row["name"],
-                _format_value(row["current"]),
-                _format_value(row["default"]),
+                _format_parameter_value(row["current"], row),
+                _format_parameter_value(row["default"], row),
                 _format_options(row["options"]),
                 row["description"],
             )
@@ -167,13 +183,13 @@ class BoardDetailScreen(Screen[None]):
             for key, action, description in self.BINDINGS
         ]
 
-    def _render_status(self) -> str:
+    def _render_status(self) -> None:
         global_options = self.status.get("global_options", {})
         calibration = ""
         run_control = ""
         if isinstance(global_options, dict) and "run_status_raw" in global_options:
             run_control = (
-                f"\nRun Armed  {_yes_no(global_options.get('run_armed', False))}"
+                f"Run Armed  {_yes_no(global_options.get('run_armed', False))}"
                 f"\nRun Active {_yes_no(global_options.get('run_active', False))}"
                 f"\nRX Ready   {_yes_no(global_options.get('run_receiver_ready', False))}"
                 f"\nPrimed     {_yes_no(global_options.get('run_capture_primed', False))}"
@@ -182,7 +198,7 @@ class BoardDetailScreen(Screen[None]):
             )
         if isinstance(global_options, dict) and "calibration_state" in global_options:
             calibration = (
-                f"\nCal Ready  {_yes_no(global_options.get('calibration_ready', False))}"
+                f"Cal Ready  {_yes_no(global_options.get('calibration_ready', False))}"
                 f"\nCal Failed {_yes_no(global_options.get('calibration_failed', False))}"
                 f"\nCal State  {global_options.get('calibration_state', '-')}"
                 f"\nCal Status {global_options.get('calibration_status_raw', '-')}"
@@ -196,18 +212,29 @@ class BoardDetailScreen(Screen[None]):
             )
             if global_options.get("status_error"):
                 calibration += f"\nStatus Err {global_options['status_error']}"
-        return (
+        board = (
             f"Name       {self.board.get('name', '-')}\n"
             f"Type       {self.board.get('board_type', '-')}\n"
             f"ASIC       {self.board.get('asic', '-')}\n"
             f"FPGA       {self.board.get('fpga', '-')}\n"
-            f"Firmware   {self.board.get('firmware_version', '-')}\n"
+            f"Firmware   {self.board.get('firmware_version', '-')}"
+        )
+        state = (
             f"Connected  {_yes_no(self.status.get('connected', False))}\n"
             f"Fresh      {_yes_no(self.status.get('status_fresh', True))}\n"
             f"Powered    {_yes_no(self.status.get('powered', False))}\n"
             f"Acquiring  {_yes_no(self.status.get('acquiring', False))}"
-            f"{run_control}{calibration}"
         )
+        for section_id, title, body in (
+            ("status-board", "Board", board),
+            ("status-state", "State", state),
+            ("status-run", "Run control", run_control),
+            ("status-calibration", "Calibration", calibration),
+        ):
+            section = self.query_one(f"#{section_id}", Static)
+            section.display = bool(body)
+            section.update(Text.assemble((title, "bold"), "\n", body))
+        self._layout_status(self.size.width)
 
     def _build_parameter_rows(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -240,7 +267,16 @@ class BoardDetailScreen(Screen[None]):
             return values.get(name, default) if isinstance(values, dict) else default
         if not isinstance(values, dict):
             return default
-        configured = [f"{target}={opts[name]}" for target, opts in values.items() if isinstance(opts, dict) and name in opts]
+        format_target = (
+            (lambda value: _format_parameter_value(value, row))
+            if name == "self_trigger_mask"
+            else str
+        )
+        configured = [
+            f"{target}={format_target(opts[name])}"
+            for target, opts in values.items()
+            if isinstance(opts, dict) and name in opts
+        ]
         return ", ".join(configured) if configured else default
 
     def _perform(self, action: str) -> None:
@@ -337,10 +373,12 @@ class ParameterValueModal(TextInputModal):
         super().__init__(self._title())
 
     def _title(self) -> str:
-        current = _format_value(self.parameter.get("current", ""))
+        current = _format_parameter_value(self.parameter.get("current", ""), self.parameter)
         options = _format_options(self.parameter.get("options", []))
         current_part = f" Current: {current}." if current else ""
         suffix = f" Options: {options}" if options else ""
+        if self.parameter.get("type") == "integer":
+            suffix += " Input: decimal (15), hex (0xF), or binary (0b1111)."
         return f"Set {self.parameter.get('scope')} parameter {self.parameter.get('name')}.{current_part}{suffix}"
 
 
@@ -393,6 +431,12 @@ def _format_value(value: Any) -> str:
     return str(value)
 
 
+def _format_parameter_value(value: Any, parameter: dict[str, Any]) -> str:
+    if parameter.get("name") == "self_trigger_mask" and type(value) is int:
+        return hex(value)
+    return _format_value(value)
+
+
 def _format_options(options: Any) -> str:
     if not isinstance(options, list):
         return ""
@@ -402,7 +446,7 @@ def _format_options(options: Any) -> str:
 def _parse_parameter_value(raw: str, parameter: dict[str, Any]) -> Any:
     value_type = parameter.get("type")
     if value_type == "integer":
-        value: Any = int(raw)
+        value: Any = parse_integer(raw)
     elif value_type == "number":
         value = float(raw)
     elif value_type == "boolean":

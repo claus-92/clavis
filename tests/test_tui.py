@@ -7,7 +7,58 @@ from textual.widgets import DataTable, Input
 
 from clavis.client import ClavisClient
 from clavis.tui.app import ClavisTUI
-from clavis.tui.screens import BoardDetailScreen, TextInputModal
+from clavis.tui.screens import (
+    BoardDetailScreen,
+    ParameterValueModal,
+    TextInputModal,
+    _format_options,
+    _format_parameter_value,
+    _parse_parameter_value,
+)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("0xFFFFFFFF", 4294967295), ("0b00001111", 15), ("0015", 15),
+])
+def test_group_mask_integer_formats(raw, expected):
+    assert _parse_parameter_value(raw, {"type": "integer", "options": []}) == expected
+
+
+@pytest.mark.parametrize("raw", ["0x", "0xZZ", "0b102"])
+def test_group_mask_invalid_integer(raw):
+    with pytest.raises(ValueError):
+        _parse_parameter_value(raw, {"type": "integer", "options": []})
+
+
+@pytest.mark.parametrize("value,expected", [
+    (4294967295, "4294967295"), (15, "15"), (0, "0"),
+    (-1, "-1"), (True, "true"), (False, "false"),
+    (None, ""), (1.5, "1.5"), ("local", "local"),
+])
+def test_other_parameters_keep_original_display_format(value, expected):
+    assert _format_parameter_value(value, {"name": "samples"}) == expected
+
+
+def test_group_mask_display_and_integer_editor_hint():
+    screen = BoardDetailScreen(Mock(spec=ClavisClient), {"board_id": "b1"})
+    parameter = {
+        "name": "self_trigger_mask", "type": "integer",
+        "defaultValue": 4294967295, "scope": "group",
+    }
+    current = screen._current_parameter_value("group", parameter, {
+        "0": {"self_trigger_mask": 4294967295},
+        "2": {"self_trigger_mask": 15},
+    })
+    assert current == "0=0xffffffff, 2=0xf"
+    modal = ParameterValueModal({**parameter, "current": current})
+    assert current in modal._title()
+    assert "decimal (15), hex (0xF), or binary (0b1111)" in modal._title()
+    assert _format_options([0, 15, 4294967295]) == "0, 15, 4294967295"
+    default = screen._current_parameter_value("group", parameter, {})
+    assert _format_parameter_value(default, parameter) == "0xffffffff"
+    assert screen._current_parameter_value("group", {"name": "gain"}, {
+        "2": {"gain": 15},
+    }) == "2=15"
 
 
 @pytest.fixture
@@ -154,6 +205,50 @@ def test_detail_and_input_keep_their_own_keyboard_scope(dashboard):
     asyncio.run(scenario())
 
 
+def test_detail_status_columns_reflow_and_hide_unavailable_sections(dashboard):
+    app, client, _ = dashboard
+    client.get_board_status.return_value = {
+        "connected": True,
+        "global_options": {"run_status_raw": 1, "calibration_state": "ready"},
+    }
+
+    async def scenario():
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("enter")
+            screen = app.screen
+            board, state, run, calibration = (
+                screen.query_one(f"#status-{section}")
+                for section in ("board", "state", "run", "calibration")
+            )
+            assert board.region.x < state.region.x < run.region.x < calibration.region.x
+            assert board.region.y == state.region.y == run.region.y == calibration.region.y
+
+            await pilot.resize_terminal(60, 30)
+            assert board.region.x == run.region.x < state.region.x == calibration.region.x
+            assert board.region.y == state.region.y < run.region.y == calibration.region.y
+
+            await pilot.resize_terminal(40, 24)
+            assert board.region.x == state.region.x == run.region.x == calibration.region.x
+            assert board.region.y < state.region.y < run.region.y < calibration.region.y
+            assert screen.query_one("#parameters-table").region.height > 1
+            panel = screen.query_one("#detail-status")
+            assert panel.max_scroll_y > 0
+            await pilot.press("shift+tab")
+            assert app.focused is panel
+            await pilot.press("end")
+            await pilot.pause()
+            assert panel.scroll_y > 0
+
+            await pilot.resize_terminal(100, 30)
+            client.get_board_status.return_value = {"connected": True}
+            await pilot.press("r")
+            assert not run.display and not calibration.display
+            assert board.region.y == state.region.y
+            assert board.region.width > 40
+
+    asyncio.run(scenario())
+
+
 def test_empty_dashboard(dashboard):
     app, client, boards = dashboard
     boards.clear()
@@ -164,5 +259,26 @@ def test_empty_dashboard(dashboard):
             assert app._marked_board_ids == set()
             assert not app._action_running
             client.power_on.assert_not_called()
+
+    asyncio.run(scenario())
+
+
+def test_load_config_expands_base(dashboard, tmp_path):
+    app, client, _ = dashboard
+    path = tmp_path / "run.conf"
+    path.write_text('{"boards": [{"$extends": "base.json", "config": {"board_id": "b1"}}]}')
+    (tmp_path / "base.json").write_text('{"config": {"board_type": "fake", "name": "Board 1"}}')
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            app.action_load_config()
+            await pilot.pause()
+            app.screen.query_one(Input).value = str(path)
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+
+        client.apply_config.assert_called_once_with({"boards": [
+            {"config": {"board_id": "b1", "board_type": "fake", "name": "Board 1"}},
+        ]})
 
     asyncio.run(scenario())

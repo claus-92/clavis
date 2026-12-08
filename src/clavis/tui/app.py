@@ -16,6 +16,7 @@ from textual.widgets import DataTable, Header, Static
 
 from clavis.branding import get_version
 from clavis.client import ClavisClient
+from clavis.config_loader import load_config
 from clavis.runtime import DEFAULT_UDS
 from clavis.tui.screens import (
     BoardDetailScreen,
@@ -64,9 +65,18 @@ class ClavisTUI(App[None]):
         padding: 1 2;
     }
     .detail-status {
+        height: auto;
+        max-height: 60%;
         background: #0f1320;
         border: tall #2d3748;
-        padding: 1 2;
+        padding: 0 2;
+    }
+    .status-compact .detail-status { max-height: 50%; }
+    #detail-status-grid {
+        height: auto;
+        grid-columns: 1fr;
+        grid-rows: auto;
+        grid-gutter: 0 2;
     }
     .detail-help {
         color: #9fb3c8;
@@ -334,7 +344,7 @@ class ClavisTUI(App[None]):
             if not filepath:
                 return
             try:
-                data = json.loads(Path(filepath).read_text())
+                data = load_config(Path(filepath))
                 self.client.apply_config(data)
                 self._show_message(f"Config loaded from {filepath}")
                 self.refresh_boards()
