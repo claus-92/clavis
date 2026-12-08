@@ -1,6 +1,6 @@
 from typing import Any
 
-from clavis.core.errors import BoardConnectionError, ClavisError, InvalidBoardConfigurationError
+from clavis.core.errors import BoardConnectionError, ClavisError, ConfigurationApplyError, InvalidBoardConfigurationError
 from clavis.core.factory import BoardFactory
 from clavis.core.registry import BoardRegistry
 from clavis.parameters.validation import validate_options, validate_parameter_definitions
@@ -65,18 +65,29 @@ class ClavisService:
         self._validate_system_config(system_config)
         for board_id in [b.get_id() for b in self.registry.all()]:
             self.delete_board(board_id)
-        for entry in system_config.boards:
-            self.create_board(entry.config)
+        failures = []
         for entry in system_config.boards:
             board_id = entry.config.board_id
-            board = self.registry.get(board_id)
-            board.connect()
-            if entry.parameters.global_:
-                self.set_global(board_id, entry.parameters.global_)
-            for group_id, opts in entry.parameters.groups.items():
-                self.set_group(board_id, group_id, opts)
-            for channel_id, opts in entry.parameters.channels.items():
-                self.set_channel(board_id, channel_id, opts)
+            operation = "creation"
+            try:
+                self.create_board(entry.config)
+                operation = "connection"
+                self.registry.get(board_id).connect()
+                if entry.parameters.global_:
+                    operation = "global parameters"
+                    self.set_global(board_id, entry.parameters.global_)
+                for group_id, opts in entry.parameters.groups.items():
+                    operation = f"group {group_id} parameters"
+                    self.set_group(board_id, group_id, opts)
+                for channel_id, opts in entry.parameters.channels.items():
+                    operation = f"channel {channel_id} parameters"
+                    self.set_channel(board_id, channel_id, opts)
+            except Exception as exc:
+                failures.append(f"{board_id} ({operation}): {exc}")
+        if failures:
+            raise ConfigurationApplyError(
+                "Configuration partially applied; failed boards: " + "; ".join(failures)
+            )
         return self.get_system_config()
 
     def _validate_system_config(self, system_config: SystemConfig) -> None:

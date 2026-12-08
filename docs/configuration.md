@@ -23,8 +23,11 @@ that configured parameters can be sent to their drivers.
 
 Configuration replacement is destructive and is not transactional across
 hardware. After validation succeeds, Clavis disconnects and removes every
-existing board before creating and connecting replacements. A connection or
-parameter-write failure can therefore leave a partially applied configuration.
+existing board before creating and connecting replacements. CLAVIS attempts each
+replacement even if another board fails, then reports all failed boards and the
+operation that failed. A failed board may be disconnected or only partially
+configured; successfully configured boards are not rolled back. The API returns
+an error for a partial application, and the CLI and TUI display that error.
 Boards may continue operating after their control connection is closed; that
 behavior is owned by each board plugin.
 

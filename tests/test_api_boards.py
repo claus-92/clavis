@@ -178,6 +178,51 @@ def test_post_config_replaces_all_boards_and_sets_parameters(monkeypatch: pytest
     assert list_resp.json()[0]["board_id"] == "dev-new"
 
 
+def test_post_config_continues_after_board_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("clavis.core.service.load_entry_point_plugins", lambda: [fake_plugin()])
+    original_connect = FakeBoard.connect
+    original_set_group = FakeBoard.set_group
+
+    def connect(board: FakeBoard) -> None:
+        if board.get_id() == "bad-connection":
+            raise RuntimeError("connection unavailable")
+        original_connect(board)
+
+    def set_group(board: FakeBoard, group_id: str, options: dict) -> None:
+        if board.get_id() == "bad-parameters":
+            raise RuntimeError("write failed")
+        original_set_group(board, group_id, options)
+
+    monkeypatch.setattr(FakeBoard, "connect", connect)
+    monkeypatch.setattr(FakeBoard, "set_group", set_group)
+    client = TestClient(create_app())
+    payload = {"boards": [
+        {
+            "config": {"board_id": board_id, "board_type": "fake", "name": board_id},
+            "parameters": {"global": {"mode": "calibration"}, "groups": {"0": {"threshold": 20}}},
+        }
+        for board_id in ("first", "bad-connection", "bad-parameters", "last")
+    ]}
+
+    response = client.post("/api/config", json=payload)
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert "bad-connection (connection): connection unavailable" in detail
+    assert "bad-parameters (group 0 parameters): write failed" in detail
+    assert [board["board_id"] for board in client.get("/api/boards").json()] == [
+        "first", "bad-connection", "bad-parameters", "last",
+    ]
+    assert not client.get("/api/boards/bad-connection/status").json()["connected"]
+    partial = client.get("/api/boards/bad-parameters/status").json()
+    assert partial["connected"]
+    assert partial["global_options"] == {"mode": "calibration"}
+    last = client.get("/api/boards/last/status").json()
+    assert last["connected"]
+    assert last["global_options"] == {"mode": "calibration"}
+    assert last["group_options"] == {"0": {"threshold": 20}}
+
+
 def test_post_config_uses_parameter_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("clavis.core.service.load_entry_point_plugins", lambda: [fake_plugin()])
     client = TestClient(create_app())

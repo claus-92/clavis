@@ -282,3 +282,24 @@ def test_load_config_expands_base(dashboard, tmp_path):
         ]})
 
     asyncio.run(scenario())
+
+
+def test_load_config_refreshes_and_reports_partial_failure(dashboard, tmp_path):
+    app, client, _ = dashboard
+    path = tmp_path / "run.conf"
+    path.write_text('{"boards": []}')
+    client.apply_config.side_effect = RuntimeError("failed boards: b1 (connection): unavailable")
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            client.list_boards.reset_mock()
+            app.action_load_config()
+            await pilot.pause()
+            app.screen.query_one(Input).value = str(path)
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+
+            assert "failed boards: b1 (connection): unavailable" in app._last_message
+            client.list_boards.assert_called()
+
+    asyncio.run(scenario())

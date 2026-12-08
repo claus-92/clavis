@@ -36,3 +36,7 @@ class InvalidParameterError(ClavisError):
 
 class InvalidBoardConfigurationError(ClavisError):
     status_code = 422
+
+
+class ConfigurationApplyError(ClavisError):
+    status_code = 409

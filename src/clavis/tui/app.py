@@ -345,9 +345,11 @@ class ClavisTUI(App[None]):
                 return
             try:
                 data = load_config(Path(filepath))
-                self.client.apply_config(data)
+                try:
+                    self.client.apply_config(data)
+                finally:
+                    self.refresh_boards()
                 self._show_message(f"Config loaded from {filepath}")
-                self.refresh_boards()
             except Exception as exc:
                 self._show_message(f"Config load failed: {exc}")
 
