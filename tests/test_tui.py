@@ -24,6 +24,13 @@ def test_group_mask_integer_formats(raw, expected):
     assert _parse_parameter_value(raw, {"type": "integer", "options": []}) == expected
 
 
+def test_option_selection_returns_non_string_values():
+    parameter = {"type": "integer", "options": [0, 4, 8, 16]}
+    assert _parse_parameter_value(8, parameter) == 8
+    with pytest.raises(ValueError):
+        _parse_parameter_value(5, parameter)
+
+
 @pytest.mark.parametrize("raw", ["0x", "0xZZ", "0b102"])
 def test_group_mask_invalid_integer(raw):
     with pytest.raises(ValueError):

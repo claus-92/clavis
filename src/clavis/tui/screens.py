@@ -443,7 +443,12 @@ def _format_options(options: Any) -> str:
     return ", ".join(_format_value(option) for option in options)
 
 
-def _parse_parameter_value(raw: str, parameter: dict[str, Any]) -> Any:
+def _parse_parameter_value(raw: Any, parameter: dict[str, Any]) -> Any:
+    # OptionsSelectModal returns the option itself (e.g. an int), not text.
+    if isinstance(raw, bool):
+        raw = "true" if raw else "false"
+    elif not isinstance(raw, str):
+        raw = str(raw)
     value_type = parameter.get("type")
     if value_type == "integer":
         value: Any = parse_integer(raw)
